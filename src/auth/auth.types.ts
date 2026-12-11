@@ -21,6 +21,12 @@ export interface AuthUser {
   primaryRole: string | null;
   primaryGear: string | null;
   city: string | null;
+  /**
+   * Every studio the creative is an active member of. A creative is not tied
+   * to one studio, and a studio is never told about the others.
+   */
+  studios: { id: string; name: string }[];
+  /** First entry of `studios`; kept for clients written before the list. */
   memberOfStudio: { id: string; name: string } | null;
 }
 

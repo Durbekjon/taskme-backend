@@ -34,7 +34,12 @@ const AUTH_USER_INCLUDE = {
   userRoles: { include: { role: true } },
   workerProfile: true,
   studio: { select: { id: true, name: true, logoUrl: true } },
-  studioMembers: { select: { studio: { select: { id: true, name: true } }, status: true }, take: 1 },
+  // A creative can work for several studios at once, so every active
+  // membership comes back, not just the first one.
+  studioMembers: {
+    select: { studio: { select: { id: true, name: true } }, status: true },
+    orderBy: { joinedAt: 'asc' },
+  },
 } as const;
 
 @Injectable()
@@ -55,6 +60,9 @@ export class AuthService {
   private toAuthUser(user: any): AuthUser {
     const firstName = user.firstName ?? '';
     const lastName = user.lastName ?? '';
+    const activeStudios: { id: string; name: string }[] = (user.studioMembers ?? [])
+      .filter((m: any) => m.status === 'ACTIVE' && m.studio)
+      .map((m: any) => ({ id: m.studio.id, name: m.studio.name }));
     return {
       id: user.id,
       email: user.email,
@@ -74,9 +82,9 @@ export class AuthService {
       primaryRole: user.workerProfile?.primaryRole ?? null,
       primaryGear: user.workerProfile?.primaryGear ?? null,
       city: user.workerProfile?.city ?? null,
-      memberOfStudio: user.studioMembers?.[0]?.studio
-        ? { id: user.studioMembers[0].studio.id, name: user.studioMembers[0].studio.name }
-        : null,
+      studios: activeStudios,
+      // Kept for older clients that only ever showed one studio.
+      memberOfStudio: activeStudios[0] ?? null,
     };
   }
 

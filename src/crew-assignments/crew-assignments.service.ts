@@ -144,7 +144,10 @@ export class CrewAssignmentsService {
             sound: 'default',
             title: 'New job invitation',
             body: `${context?.studio?.name ?? 'A studio'} invited you to ${context?.title ?? 'a booking'}.`,
-            data: { assignmentId: assignment.id },
+            // The app registers a CREW_INVITE category with Accept / Decline
+            // buttons, so the worker can answer from the notification itself.
+            categoryId: 'CREW_INVITE',
+            data: { type: 'CREW_INVITE', assignmentId: assignment.id, bookingId: assignment.bookingId },
           }]);
         } catch (error) {
           console.error('Failed to send push notification', error);
@@ -434,10 +437,40 @@ export class CrewAssignmentsService {
     const existing = await this.prisma.crewAssignment.findUnique({
       where: { id },
       select: {
+        bookingId: true,
         worker: { select: { userId: true, user: { select: { expoPushToken: true } } } },
         booking: { select: { title: true, studio: { select: { name: true } } } },
       },
     });
+
+    // A crew member can cover any number of the booking's event parts, so the
+    // list that comes in replaces the stored one wholesale. Undefined means
+    // "leave the parts alone"; an empty array clears them.
+    if (eventPartIds && existing) {
+      if (eventPartIds.length) {
+        const owned = await this.prisma.eventPart.count({
+          where: { id: { in: eventPartIds }, bookingId: existing.bookingId },
+        });
+        if (owned !== eventPartIds.length) {
+          throw new NotFoundException(
+            'One or more event parts do not belong to this booking',
+          );
+        }
+      }
+      await this.prisma.$transaction([
+        this.prisma.crewAssignmentPart.deleteMany({ where: { assignmentId: id } }),
+        ...(eventPartIds.length
+          ? [
+              this.prisma.crewAssignmentPart.createMany({
+                data: eventPartIds.map((eventPartId) => ({
+                  assignmentId: id,
+                  eventPartId,
+                })),
+              }),
+            ]
+          : []),
+      ]);
+    }
 
     const a = await this.prisma.crewAssignment.update({
       where: { id },

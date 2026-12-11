@@ -21,7 +21,8 @@ const PUBLIC_USER_SELECT = {
   email: true,
   avatarUrl: true,
   accountType: true,
-  studioId: true,
+  // Deliberately no `studioId`: a studio has no business knowing which other
+  // studios a creative works for.
   createdAt: true,
   workerProfile: {
     select: {
@@ -352,7 +353,11 @@ export class UsersService {
           where: { studioId_userId: { studioId, userId } },
           data: { status: MemberStatus.ACTIVE },
         });
-        await tx.user.update({ where: { id: userId }, data: { studioId } });
+        // `user.studioId` is the studio a person *owns*, not the ones they
+        // work for. Writing the inviting studio here used to overwrite the
+        // previous one, so a creative could only ever belong to one team -
+        // joining a second quietly dropped the first from their dashboard.
+        // StudioMember rows are the source of truth for who works where.
       } else {
         await tx.studioMember.delete({
           where: { studioId_userId: { studioId, userId } },

@@ -1,5 +1,10 @@
 import { ForbiddenException, Injectable, NotFoundException } from '@nestjs/common';
-import { AssignmentStatus, Prisma } from '@prisma/client';
+import {
+  AssignmentStatus,
+  BookingStatus,
+  ClientPaymentType,
+  Prisma,
+} from '@prisma/client';
 import {
   CreateClientPaymentDto,
   CreateWorkerPaymentDto,
@@ -175,22 +180,33 @@ export class FinanceService {
   async getStudioSummary(actor: AuthenticatedUser) {
     const studioId = this.requireStudio(actor);
 
-    const [revenueAggr, clientPmtAggr, workerCostAggr, workerPaymentsAggr, expensesAggr] =
+    // A cancelled booking is not revenue and its crew is not a cost, so the
+    // whole summary ignores them - counting them made the page show money the
+    // studio was never going to see.
+    const liveBooking: Prisma.BookingWhereInput = {
+      studioId,
+      status: { not: BookingStatus.CANCELLED },
+    };
+
+    const [revenueAggr, clientPmtRows, workerCostAggr, workerPaymentsAggr, expensesAggr] =
       await Promise.all([
         this.prisma.booking.aggregate({
-          where: { studioId },
+          where: liveBooking,
           _sum: { agreedPrice: true },
         }),
-        this.prisma.clientPayment.aggregate({
-          where: { booking: { studioId } },
+        // Grouped rather than summed: a refund is money going back out, so it
+        // cannot be added to the amount received.
+        this.prisma.clientPayment.groupBy({
+          by: ['paymentType'],
+          where: { booking: liveBooking },
           _sum: { amount: true },
         }),
         this.prisma.crewAssignment.aggregate({
-          where: { booking: { studioId }, status: { in: BILLABLE_STATUSES } },
+          where: { booking: liveBooking, status: { in: BILLABLE_STATUSES } },
           _sum: { agreedFee: true },
         }),
         this.prisma.workerPayment.aggregate({
-          where: { assignment: { booking: { studioId } } },
+          where: { assignment: { booking: liveBooking } },
           _sum: { amount: true },
         }),
         this.prisma.expense.aggregate({
@@ -199,23 +215,38 @@ export class FinanceService {
         }),
       ]);
 
+    const sumOf = (match: (type: ClientPaymentType) => boolean) =>
+      clientPmtRows
+        .filter((row) => match(row.paymentType))
+        .reduce(
+          (total, row) => total.add(row._sum.amount ?? new Prisma.Decimal(0)),
+          new Prisma.Decimal(0),
+        );
+
+    const collected = sumOf((t) => t !== ClientPaymentType.REFUND);
+    const refunded = sumOf((t) => t === ClientPaymentType.REFUND);
+
     const bookingRevenue = revenueAggr._sum.agreedPrice ?? new Prisma.Decimal(0);
-    const clientPaymentsReceived = clientPmtAggr._sum.amount ?? new Prisma.Decimal(0);
+    const clientPaymentsReceived = collected.sub(refunded);
     const workerCosts = workerCostAggr._sum.agreedFee ?? new Prisma.Decimal(0);
     const workerPayments = workerPaymentsAggr._sum.amount ?? new Prisma.Decimal(0);
     const otherExpenses = expensesAggr._sum.amount ?? new Prisma.Decimal(0);
 
     const studioProfit = bookingRevenue.sub(workerCosts).sub(otherExpenses);
+    // What the studio has actually banked, as opposed to what it is owed.
+    const netCash = clientPaymentsReceived.sub(workerPayments).sub(otherExpenses);
 
     return {
       revenue: Number(bookingRevenue),
       clientPaymentsReceived: Number(clientPaymentsReceived),
+      clientRefunds: Number(refunded),
       clientBalance: Number(bookingRevenue.sub(clientPaymentsReceived)),
       workerCosts: Number(workerCosts),
       workerPayments: Number(workerPayments),
       workerBalance: Number(workerCosts.sub(workerPayments)),
       otherExpenses: Number(otherExpenses),
       studioProfit: Number(studioProfit),
+      netCash: Number(netCash),
     };
   }
 
